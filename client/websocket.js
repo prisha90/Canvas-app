@@ -1,4 +1,3 @@
-// client/websocket.js
 // Small wrapper around socket.io to keep API consistent with canvas.js expectations.
 
 const WS = (function () {

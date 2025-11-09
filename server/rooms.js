@@ -1,4 +1,3 @@
-// server/rooms.js
 const DrawingState = require("./drawing-state");
 
 class RoomManager {

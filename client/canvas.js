@@ -1,4 +1,3 @@
-// client/canvas.js
 // Canvas drawing logic: smoothing, batching, undo/redo glue.
 
 (function () {

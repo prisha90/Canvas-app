@@ -1,4 +1,3 @@
-// client/main.js
 document.addEventListener("DOMContentLoaded", () => {
   // create a simple user
   const name =

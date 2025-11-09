@@ -1,4 +1,3 @@
-// server/drawing-state.js
 // Authoritative operation history for one room
 
 class DrawingState {
