@@ -1,96 +1,91 @@
 # Collaborative Canvas
 
-A minimal multi-user collaborative drawing application using vanilla JavaScript (HTML5 Canvas) and Node.js + Socket.io.
+Collaborative Canvas is a simple real-time drawing board that allows multiple users to draw together on the same canvas over the web. It demonstrates WebSocket-based collaboration, smooth brush rendering, and undo/redo support in a minimal setup.
 
-This repo implements:
-- Real-time drawing with batching of in-progress points
-- Cursor presence for other users
-- Global undo/redo (server-authoritative)
-- Simple user list per room
-- Lightweight room manager with in-memory state
+This project uses **Node.js**, **Express**, and **Socket.IO** on the backend to maintain shared state across users, and a lightweight HTML/JS frontend for the drawing interface.
+All synchronization happens over WebSockets to keep the experience smooth and responsive.
 
 ---
 
+## Project Structure
 
----
+collaborative-canvas/
+├── client/
+│   ├── index.html
+│   ├── style.css
+│   ├── canvas.js           # Core drawing logic
+│   ├── websocket.js        # Socket.IO client wrapper
+│   └── main.js             # App initialization
+├── server/
+│   ├── server.js           # Express + Socket.IO server
+│   ├── rooms.js            # Manages users and drawing state per room
+│   └── drawing-state.js    # Handles history, undo/redo, and snapshotting
+├── package.json
+├── README.md
+└── ARCHITECTURE.md
 
-## 2) WebSocket protocol (detailed)
+## Getting Started
 
-- `join` `{ roomId, user }`  
-  Client requests to join a room. Server responds with `init-state` and broadcasts user list.
+### Prerequisites
 
-- `init-state` `{ history }`  
-  Sent by server on join. Contains serialized op history.
+* Node.js (v16 or above)
+* npm (comes with Node)
 
-- `points` `{ id, userId, points: [...] [, meta] }`  
-  Batched, in-progress points (sent frequently). Server uses `appendPoints` to update its state and may broadcast to other clients for live preview.
+### Installation and Running Locally
 
-- `op` `{ id, userId, type:'stroke', color, width, points: [...] }`  
-  Finalized stroke. Server stores in authoritative history and broadcasts.
+1. Clone or download this repository:
 
-- `cursor` `{ x, y, color }`  
-  High-frequency presence message that is broadcast to room members (used to show cursor circle/pointer).
+   ```bash
+   git clone https://github.com/prisha90/Canvas-app
+   cd Canvas-app
+   ```
+2. Install dependencies:
 
-- `undo` (no payload)  
-  Client asks server to undo the last op in history. Server pops last op and broadcasts an `undo` message `{ opId }`.
+   ```bash
+   npm install
+   ```
+3. Start the server:
 
-- `redo` (no payload)  
-  Client asks server to redo last undone op. Server pops from redoStack and broadcasts `redo` with the op.
+   ```bash
+   npm start
+   ```
+4. Open the app in a browser:
 
----
+   ```
+   http://localhost:3000
+   ```
 
-## 3) Undo/Redo strategy
+## Testing with Multiple Users
 
-**Current strategy (implemented): global LIFO undo**
-- Server maintains a single ordered `history` array (stack-like) and a `redoStack`.
-- `undo` removes the last element from `history` (regardless of which user created it) and pushes it to `redoStack`. Server broadcasts `{ opId }`.
-- Clients remove op by id and re-render their local canvas by replaying the remaining history.
-- `redo` pops from `redoStack`, re-appends the op to `history`, and is broadcast to clients.
+To experience real-time collaboration:
 
-**Why this approach?**
-- Deterministic: every client sees the same final sequence after undo/redo.
-- Simple to implement and reason about.
+1. Open `http://localhost:3000` in two different browser windows or devices.
+2. Draw on one window; you should see the same strokes appear on the other instantly.
+3. Each user is automatically assigned a random name and color when they connect.
 
-**Trade-offs**
-- It may be surprising that one user can undo another user's recent stroke.
-- Not ideal for sophisticated collaborative editing where per-user undo or partial undo is expected.
+If you are testing across devices, ensure they are connected to the same Wi-Fi network.
+Find your machine’s IP using `ipconfig` or `ifconfig`, then open the app on other devices as:
 
-**Alternatives (not implemented)**
-- Per-user undo: maintain index pointers per user (complex when operations interleave).
-- Tombstones & transforms: mark pixels/regions as tombstoned or use operational transformation — significant complexity.
-- CRDT (Conflict-free Replicated Data Type): more correct for collaborative semantics but more complex to implement for pixel/canvas editing.
+```
+http://<your-ip>:3000
+```
 
----
+## Known Limitations
 
-## 4) Conflict resolution
+* The undo and redo actions apply globally for all users, not individually.
+* There is no persistent storage; once the server restarts, all drawings are lost.
+* Drawing performance may degrade if a room accumulates thousands of points.
+* No authentication or room security is implemented.
+* Works best on desktop browsers; mobile support is basic.
 
-- **Overlapping strokes**: allowed. Strokes are immutable once stored — they simply stack on the canvas in chronological order.
-- **Undo**: removes full strokes (not partial pixel diffs). This prevents expensive per-pixel merging.
-- **Simultaneous in-progress strokes**: handled by `points` batching + server merging into the op entry for that op id. Each in-progress op is tied to a unique id generated by the client.
 
----
+## Future Improvements
 
-## 5) Performance decisions
+* Implement per-user undo/redo.
+* Add persistent storage (e.g., Redis or MongoDB) to keep drawings across sessions.
+* Optimize incremental redraws instead of full-canvas repaints.
+* Enhance mobile usability and add a color palette.
 
-- **Batch in-progress points (~20 fps)**: reduces the number of messages and network overhead while preserving smoothness.
-- **Quadratic smoothing on client**: reduce visual artifacts and number of segments to draw.
-- **Replay model**: authoritative server holds history and clients re-render by replaying ops for correctness. Simple but can be expensive when history grows.
-- **Snapshotting (recommended)**: periodically store a raster snapshot of the canvas on the server (or clients) and send it on join to avoid replaying thousands of ops. Implementation idea:
-  - After N ops or every T minutes, render the canvas to an image/png buffer and store the snapshot + op index.
-  - On client join, send latest snapshot + history of ops after snapshot index.
+## 8. Time Spent
 
----
-
-## 6) Data formats
-
-**Operation (op)**:
-```json
-{
-  "id": "string",           // unique id for this stroke (client-generated)
-  "userId": "string",
-  "type": "stroke",
-  "color": "#RRGGBB",
-  "width": 4,
-  "points": [ { "x": 12, "y": 34 }, ... ],
-  "ts": 1670000000000
-}
+The complete project—including architecture design, implementation, and testing—was built over approximately **10–12 hours**.

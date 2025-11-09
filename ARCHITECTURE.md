@@ -1,70 +1,143 @@
+# Collaborative Canvas – Architecture Documentation
 
-ARCHITECTURE — collaborative-canvas
+The Collaborative Canvas is a real-time, multi-user drawing application built to demonstrate efficient canvas manipulation, state synchronization, and collaborative event streaming using WebSockets.
+This document describes the system architecture, data flow, communication protocol, undo/redo strategy, performance considerations, and conflict resolution mechanisms.
 
-The system follows a Server-Authoritative model. Clients act as renderers and input sources, while the Node.js server (using Socket.io) manages the single source of truth for the drawing state (`DrawingState` class) and mediates all communication between connected users within a room.
+## High-Level Architecture
 
-Data Flow Diagram: Drawing Events
+The system follows a **client-server model** using **WebSockets (Socket.IO)** for bidirectional communication.
 
-The client-side `canvas.js` manages local input and state, coordinating with the server via `websocket.js`.
+### Components
 
-1.  **Input/Drawing:**
-    * **User Action:** Pointer/Mouse events (`pointerdown`, `pointermove`, `pointerup`).
-    * **Local State:** Client creates an in-progress stroke object (`currentStroke`).
-    * **Drawing Preview:** Client draws a temporary preview of the stroke locally on every move (`drawTempStroke` which calls `redrawAll` for simplicity).
+1. **Frontend (Client)**
 
-2.  **Real-Time Broadcast (Responsiveness):**
-    * **Action:** While dragging, the client batches points (`pendingPoints`) every **50ms** (`scheduleSend`).
-    * **Message:** `points` { id, userId, points: [...] }
-    * **Server Handling (`server/server.js`):** Server logs the points using `rooms.appendPoints` (which updates the placeholder in `DrawingState`), but **only broadcasts the points back to other clients** (`socket.to(roomId).emit('points', payload)`). **Note:** In the current client implementation (`client/canvas.js`), these *in-progress* `points` broadcasts are **ignored** (`WS.on('points', ...)`), relying instead on the final `op` for simplicity.
+   * HTML5 Canvas for drawing.
+   * Vanilla JavaScript for UI, event handling, and drawing logic.
+   * WebSocket client to send/receive drawing events.
 
-3.  **Final Operation (Authoritative):**
-    * **Action:** On `pointerup`, the client sends the full stroke.
-    * **Message:** `op` { roomId, op: currentStroke }
-    * **Server Handling:**
-        * Server applies the operation to the room's history (`rooms.applyOp`).
-        * Server broadcasts the final `op` to *all* clients in the room (`io.to(roomId).emit('op', op)`).
-    * **Client Update:** Clients receive the final `op`, add it to their local history, and render it permanently (`drawOp`).
+2. **Backend (Server)**
 
-4.  **Cursor Presence:**
-    * **Action:** On `pointermove`, client sends lightweight `cursor` data.
-    * **Message:** `cursor` { roomId, cursor: { x, y, color } }
-    * **Server Handling:** Server immediately broadcasts to others (`socket.to(roomId).emit('cursor', ...)`).
+   * Node.js + Express for static file serving.
+   * Socket.IO for real-time WebSocket communication.
+   * In-memory room and drawing state management.
 
-WebSocket Protocol
+##  Data Flow Diagram
 
-| Event | Direction | Payload | Purpose |
-| :--- | :--- | :--- | :--- |
-| `join` | Client → Server | `{ roomId, user }` | Establish room membership and initial user data. |
-| `init-state` | Server → Client | `{ history: [op, ...] }` | Send the entire current drawing history upon joining. |
-| `points` | Client → Server | `{ roomId, payload: { id, points, ... } }` | Batched in-progress points for real-time preview (ignored by current client). |
-| `op` | Client → Server | `{ roomId, op: stroke }` | Finalized drawing operation (stroke). |
-| `op` | Server → Client | `op: stroke` | Broadcast of a finalized stroke from another user. |
-| `cursor` | Client ↔ Server | `{ roomId, cursor: { x, y, color } }` | Real-time position broadcast. |
-| `undo` / `redo` | Client → Server | `{ roomId }` | Request for global undo/redo. |
-| `undo` / `redo` | Server → Client | `{ opId }` / `{ op }` | Broadcast to update client history. |
-| `users` | Server → Client | `[user, ...]` | Broadcast updated list of users in the room. |
+     ┌──────────────────────────────┐
+     │          User A              │
+     │   (draws on canvas)          │
+     └──────────────┬───────────────┘
+                    │  (1) Send stroke data
+                    ▼
+            ┌─────────────────────┐
+            │    WebSocket Server  │
+            │ (Socket.IO backend)  │
+            └─────────────────────┘
+                    │  (2) Broadcast events
+                    ▼
+     ┌──────────────────────────────┐
+     │          User B              │
+     │  (receives & renders stroke) │
+     └──────────────────────────────┘
 
-Undo/Redo Strategy
+**Flow Description:**
 
-* **Authoritative Server:** Undo/Redo is managed entirely by the server's `DrawingState`.
-* **Global LIFO (Last In, First Out):** The implementation uses a simple, global strategy:
-    * The `DrawingState` class maintains two arrays: `history` and `redoStack`.
-    * **Undo:** Pops the last operation from `history`, pushes it onto `redoStack`. The server then broadcasts an `undo` event containing only the **ID of the removed operation** (`opId`).
-    * **Redo:** Pops the last operation from `redoStack`, pushes it back onto `history`. The server broadcasts a `redo` event containing the **full operation object** (`op`).
-* **Client Handling:** Clients are responsible for removing or adding the corresponding operation to their local history and triggering a **full `redrawAll()`** of the canvas, which is simple but inefficient for very large histories.
+1. The client captures drawing input as a series of points.
+2. Each point or batch of points is serialized and sent via WebSocket to the server.
+3. The server broadcasts the stroke updates to all connected clients in the same room.
+4. Clients render new strokes immediately, maintaining visual consistency across users.
 
-Performance Decisions (Optimizations)
+## WebSocket Protocol
 
-| Feature | Decision | Rationale |
-| :--- | :--- | :--- |
-| **Real-time Drawing** | **In-progress Point Batching** (50ms timer) | Reduces the number of WebSocket messages sent during a single stroke, lowering network overhead while maintaining a responsive feel. |
-| **Drawing Logic** | **Client-side Quadratic Smoothing** (`strokePath` function) | Reduces the number of stored points required to render a smooth curve compared to simple line segments, saving storage and bandwidth for the final `op`. |
-| **Cursor Presence** | **Lightweight Broadcast** | Cursor data is small (`x`, `y`, `color`), is sent frequently, and is broadcast directly to other clients (`socket.to`) without server-side state persistence to minimize load. |
+The communication between clients and the server uses structured JSON messages over WebSockets.
 
-Conflict Resolution
+| Event Name   | Direction       | Description                                                       |
+| ------------ | --------------- | ----------------------------------------------------------------- |
+| `init-state` | Server → Client | Sends full canvas history when a user joins.                      |
+| `op`         | Client ↔ Server | Broadcasts a completed stroke operation.                          |
+| `points`     | Client ↔ Server | Streams in-progress stroke points for smoother real-time drawing. |
+| `cursor`     | Client ↔ Server | Updates user cursor position across clients.                      |
+| `undo`       | Client ↔ Server | Requests or broadcasts a global undo action.                      |
+| `redo`       | Client ↔ Server | Requests or broadcasts a global redo action.                      |
+| `users`      | Server → Client | Updates the list of connected users.                              |
 
-* **Strategy:** **Last-Write-Wins (LWW) with Server Ordering.**
-* **Handling:** The server's `DrawingState.applyOp` method simply pushes the final `op` onto its `history` array and broadcasts it. Because WebSocket events from a single client are typically ordered, and the server processes events sequentially, the order of strokes in the authoritative `history` is determined by the **order in which the server receives the final `op` message.**
-* **Simultaneous Drawing:** Two users drawing at the same time will have their final strokes merged into the history in the order their corresponding `op` messages reach the server. Since all clients re-render based on this single authoritative history, all canvases will eventually be consistent (Eventual Consistency).
+All messages follow this structure:
 
-**Note:** For more complex collaborative applications, a **Conflict-Free Replicated Data Type (CRDT)** or **Operational Transformation (OT)** would be used to handle simultaneous edits at the point-level. This minimal implementation avoids that complexity by using server-authoritative history for whole strokes.
+```json
+{
+  "type": "op",
+  "userId": "abc123",
+  "room": "default",
+  "payload": { ... }
+}
+```
+
+## Undo/Redo Strategy
+
+Undo and redo operations are handled **globally** rather than per-user.
+
+### Key Principles
+
+* Every drawing action (stroke) is treated as an *operation* with a unique ID.
+* Operations are stored sequentially in a shared history stack.
+* When a user triggers **undo**, the most recent operation is removed from history and pushed to a redo stack.
+* A **redo** restores the last undone operation.
+
+### Example
+
+| Action | History Stack | Redo Stack |
+| ------ | ------------- | ---------- |
+| Draw A | [A]           | []         |
+| Draw B | [A, B]        | []         |
+| Undo   | [A]           | [B]        |
+| Redo   | [A, B]        | []         |
+
+Undo/Redo operations are broadcast to all users to maintain a consistent shared canvas state.
+
+## Performance Decisions
+
+### 1. **Batched Event Sending**
+
+* Drawing points are buffered and sent every ~50ms instead of on every mouse movement.
+* Reduces WebSocket traffic while maintaining smoothness.
+
+### 2. **Canvas Redraw Strategy**
+
+* On each update, the canvas is cleared and redrawn from operation history.
+* Although not incremental, it ensures a consistent, deterministic state.
+* For larger-scale apps, we could add a layer-based incremental renderer.
+
+### 3. **Client-Side Prediction**
+
+* Drawings are rendered immediately on the client before confirmation from the server to prevent perceived lag.
+
+### 4. **In-Memory State**
+
+* For simplicity and low latency, all history and room data are stored in-memory.
+* Can be replaced by Redis or an in-memory database for persistence and scalability.
+
+## Conflict Resolution
+
+When multiple users draw in overlapping areas:
+
+1. **No locking** — all users can draw freely; the most recent stroke visually overlaps older ones.
+2. **Timestamp ordering** ensures consistent replay across clients.
+3. **Canvas replay model** guarantees deterministic final output since all operations are applied in the same order on all clients.
+
+Potential extensions:
+
+* Layer-per-user rendering (to avoid overlap conflicts).
+* Real-time merging algorithms using vector paths.
+
+## Scalability and Future Work
+
+* **Persistence:** Use a database or Redis to store canvas history for replay after restarts.
+* **Room Sharding:** Support multiple drawing rooms and load balancing across servers.
+* **Authentication:** Assign unique user identities with secure tokens.
+* **Optimized Rendering:** Switch to incremental region invalidation for performance on large drawings.
+
+
+
+This architecture emphasizes simplicity, synchronization accuracy, and maintainability.
+The system trades off fine-grained conflict resolution for predictability and ease of use, making it ideal for small collaborative teams or classroom demos.
+
