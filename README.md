@@ -86,6 +86,4 @@ http://<your-ip>:3000
 * Optimize incremental redraws instead of full-canvas repaints.
 * Enhance mobile usability and add a color palette.
 
-## 8. Time Spent
 
-The complete project—including architecture design, implementation, and testing—was built over approximately **10–12 hours**.
